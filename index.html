@@ -641,24 +641,29 @@ const Local = (function(){
       const recent = D.turnbacks.some(x => { const o = typeof x === 'string' ? { t:x, g:null } : x; return (o.g || null) === g && now - new Date(o.t).getTime() < 600000; });
       if (recent) return status({ added_pt:0, too_soon:true });
       D.turnbacks.push({ t:new Date().toISOString(), g }); const t = status().today_turnbacks; const n = Math.floor((Math.sqrt(8 * t + 1) - 1) / 2); const granted = n * (n + 1) / 2 === t; if (granted) D.pt += 1; save(); return status({ added_pt: granted ? 1 : 0 }); },
-    start_hunt: a => { cleanLab(); if (!active()){ D.hunts.push({ id:id(), ground:a.p_ground || 'その他', started_at:new Date().toISOString(), stamina_min:a.p_stamina || 10, ended_at:null, catches:0, penalty:0 }); save(); } return status(); },
+    start_hunt: a => { cleanLab(); if (!active()){
+      if (a && a.p_expedition){ const purpose = String(a.p_purpose || '').trim(); if (!purpose) return status({ expedition_need_purpose:true });
+        const today = new Date().toDateString(); if (D.hunts.some(h => h.expedition && new Date(h.started_at).toDateString() === today)) return status({ expedition_used:true });
+        D.hunts.push({ id:id(), ground:a.p_ground || 'その他', started_at:new Date().toISOString(), stamina_min:1440, ended_at:null, catches:0, penalty:0, expedition:true, purpose }); save(); return status(); }
+      D.hunts.push({ id:id(), ground:a.p_ground || 'その他', started_at:new Date().toISOString(), stamina_min:a.p_stamina || 10, ended_at:null, catches:0, penalty:0, expedition:false, purpose:null }); save(); } return status(); },
     add_catch: a => { const h = active(); const k = KIND[a.p_kind] ? a.p_kind : '未仕分け';
       D.catches.unshift({ id:id(), created_at:new Date().toISOString(), text:a.p_text, kind:k, title:a.p_title || null, deadline:a.p_deadline || null, ground:h ? h.ground : null, hunt_id:h ? h.id : null, used:false });
       if (h) h.catches += 1; D.pt += KIND[k].pt; save(); return status({ added_pt: KIND[k].pt }); },
     end_hunt: () => { const h = active(); if (!h) return status({ result:null });
       if (h.ground === '解体場'){ D.catches.forEach(c => { if (c.hunt_id === h.id) c.hunt_id = null; }); D.hunts = D.hunts.filter(x => x.id !== h.id); save();
         return status({ result:{ lab:true, bozu:false, mins:Math.max(1, Math.ceil((Date.now() - new Date(h.started_at)) / 60000)), penalty:0, catches:h.catches, ground:h.ground, mercy:false, overtime:false, message:'解体場を出た' } }); }
-      if (Date.now() - new Date(h.started_at) < 60000){ D.catches.forEach(c => { if (c.hunt_id === h.id) c.hunt_id = null; }); D.hunts = D.hunts.filter(x => x.id !== h.id); save();
+      if (Date.now() - new Date(h.started_at) < 60000 && !h.catches){ D.catches.forEach(c => { if (c.hunt_id === h.id) c.hunt_id = null; }); D.hunts = D.hunts.filter(x => x.id !== h.id); save();
         return status({ result:{ void:true, bozu:false, mins:0, penalty:0, catches:h.catches, ground:h.ground, mercy:false, overtime:false } }); }
       const mins = Math.max(1, Math.ceil((Date.now() - new Date(h.started_at)) / 60000)); let pen, bozu = !h.catches, mercy = false, overtime = false;
-      if (bozu){ pen = Math.max(1, Math.ceil(mins / 5)); D.stage = Math.min(4, D.stage + 1); }
+      if (h.expedition){ if (bozu){ pen = Math.max(1, Math.ceil(mins / 5)); D.stage = Math.min(4, D.stage + 1); } else { pen = 0; D.stage = Math.max(0, D.stage - 1); } }
+      else if (bozu){ pen = Math.max(1, Math.ceil(mins / 5)); D.stage = Math.min(4, D.stage + 1); }
       else { pen = Math.max(0, Math.ceil((mins - h.stamina_min) / 5)); overtime = mins > h.stamina_min;
         if (overtime && (D.stage >= 4 || Math.random() >= 0.25)){ D.stage = Math.min(4, D.stage + 1); }
         else { mercy = overtime; D.stage = Math.max(0, D.stage - 1); } }
       let rotten = 0; D.catches.forEach(c => { if (!c.used && !c.rot_counted && fresh(c).rot){ c.rot_counted = true; rotten++; } });
       if (rotten) D.stage = Math.min(4, D.stage + 1);
       h.ended_at = new Date().toISOString(); h.penalty = pen; D.pt -= pen; save();
-      return status({ result:{ bozu, mins, penalty:pen, catches:h.catches, ground:h.ground, mercy, overtime, rotten } }); },
+      return status({ result:{ bozu, mins, penalty:pen, catches:h.catches, ground:h.ground, mercy, overtime, rotten, expedition: !!h.expedition, purpose: h.purpose || null } }); },
     list_catches: () => D.catches.slice(0, 300),
     classify: a => { const c = D.catches.find(x => x.id === a.p_id); if (c){ c.kind = a.p_kind; if (a.p_title != null) c.title = a.p_title; if (a.p_deadline !== undefined) c.deadline = a.p_deadline; save(); } return status(); },
     cook: a => { const c = D.catches.find(x => x.id === a.p_id); if (c && !c.used){ c.used = true; D.pt += 3; save(); } return status(); },
@@ -671,7 +676,7 @@ const Local = (function(){
 
 /* ---------- 画面 ---------- */
 let S = null, view = 'gate', catches = [], bagTab = 'all', draft = { text:'', kind:'未仕分け', title:'', deadline:'' };
-let pickGround = 'Instagram', pickStamina = 10, sheet = null, result = null, timerId = null, notice = null, dismId = null, dismNote = '';
+let pickGround = 'Instagram', pickStamina = 10, pickExpedition = false, pickPurpose = '', sheet = null, result = null, timerId = null, notice = null, dismId = null, dismNote = '';
 const q = new URLSearchParams(location.search);
 if (q.get('gate') && GROUNDS.includes(q.get('gate'))) pickGround = q.get('gate');
 if (q.get('catch')){ draft.text = q.get('catch'); view = 'catch'; }
@@ -695,13 +700,14 @@ function vGate(){
   const fr = document.createElement('div'); fr.id = 'frame'; fr.appendChild(tpl.content.cloneNode(true)); box.appendChild(fr);
   const set = (sel, v) => fr.querySelectorAll(sel).forEach(e => e.textContent = v);
   set('.js-pt', String(S.pt).padStart(3, '0')); set('.js-back', String(S.today_turnbacks).padStart(2, '0')); set('.js-bozu', S.bozu_rate + '%');
-  set('.js-ground', pickGround + '・' + pickStamina + '分');
+  set('.js-ground', pickGround + (pickExpedition ? '・遠征' : '・' + pickStamina + '分'));
   return box;
 }
 function vHunt(){
   const h = S.hunt;
-  return '<div class="screen"><div class="h1">狩りの最中</div>' +
-    '<div class="panel"><span class="tag">' + esc(h.ground) + '　スタミナ' + h.stamina_min + '分</span>' +
+  return '<div class="screen"><div class="h1">' + (h.expedition ? '遠征の最中' : '狩りの最中') + '</div>' +
+    '<div class="panel"><span class="tag">' + esc(h.ground) + (h.expedition ? '　遠征' : '　スタミナ' + h.stamina_min + '分') + '</span>' +
+    (h.expedition && h.purpose ? '<div style="text-align:center;font-size:15px;margin-top:6px">目的：' + esc(h.purpose) + '</div>' : '') +
     '<div class="timer" id="tm">0:00</div><div class="bar" id="br"><i id="bi" style="width:0"></i></div><div id="tl" style="text-align:center;font-size:14px"></div>' +
     '<div style="text-align:center;font-size:26px;margin-top:12px">獲物 ' + h.catches + ' 匹</div></div>' +
     '<button class="btn" data-a="toCatch">獲物を入れる</button>' +
@@ -759,7 +765,7 @@ async function passExpire(){
 function vRules(){
   const pushLabel = !('PushManager' in window) ? 'この端末では通知を使えない' : (window.Notification && Notification.permission === 'granted') ? '通知オン（タップで登録を更新）' : '通知をオンにする';
   return '<div class="screen"><div class="h1">掟</div><div class="panel"><span class="tag">掟</span>' +
-    [['引き返す','その日の1・3・6・10…回目で+1pt'],['同じ狩場の引き返し','10分あけないと数えない'],['獲物（お宝・肉）','+2pt'],['獲物（素材・未仕分け）','+1pt'],['解体した（何になったか一言添える）','+3pt'],['獲物を腐らせた（帰還でまとめて判定）','機嫌+1'],['坊主（獲物0で帰還）','5分ごとに −1pt'],['スタミナ超過','超えた5分ごとに −1pt'],['出猟から1分以内の帰還','ノーカウント'],['解体場','元の情報を見に行く間だけ、2分門番が通す'],[TICKET + 'pt','ガチャ券1枚']].map(r => '<div class="stat"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') +
+    [['引き返す','その日の1・3・6・10…回目で+1pt'],['同じ狩場の引き返し','10分あけないと数えない'],['獲物（お宝・肉）','+2pt'],['獲物（素材・未仕分け）','+1pt'],['解体した（何になったか一言添える）','+3pt'],['獲物を腐らせた（帰還でまとめて判定）','機嫌+1'],['坊主（獲物0で帰還）','5分ごとに −1pt'],['スタミナ超過','超えた5分ごとに −1pt'],['出猟から1分以内の帰還','獲物なしの時だけノーカウント'],['遠征','目的を告げて出る。1日1回・時間の制限なし。収穫ゼロは坊主と同じ扱い'],['解体場','元の情報を見に行く間だけ、2分門番が通す'],[TICKET + 'pt','ガチャ券1枚']].map(r => '<div class="stat"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') +
     '<p style="font-size:13px;margin-top:10px">坊主のたびに番人の機嫌が1段階悪くなり、画面が斬られる。獲物を制限時間内に持ち帰れば1段階戻る。制限時間を超えると機嫌が悪くなるが、たまに番人が見逃してくれる（機嫌が最悪のときは見逃してくれない）。</p></div>' +
     '<div class="panel"><span class="tag">いま</span>' + [['狩猟pt', S.pt],['番人の機嫌', S.stage + ' / 4'],['ガチャ券', S.tickets + '枚'],['坊主率（直近30回）', S.bozu_rate + '%']].map(r => '<div class="stat"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') + '</div>' +
     (S.pt >= TICKET ? '<button class="btn" data-a="getTicket">' + TICKET + 'ptでガチャ券と交換</button>' : '') +
@@ -771,8 +777,11 @@ function vRules(){
 function vSheet(){
   return '<div class="sheet" data-a="closeSheet"><div><div class="h1" style="font-size:24px">出猟の支度</div>' +
     '<div class="label">狩場</div><div class="row">' + GROUNDS.map(g => '<button class="chip' + (pickGround === g ? ' on' : '') + '" data-g="' + g + '">' + g + '</button>').join('') + '</div>' +
-    '<div class="label">スタミナ</div><div class="row">' + [5,10,15,30].map(m => '<button class="chip' + (pickStamina === m ? ' on' : '') + '" data-m="' + m + '">' + m + '分</button>').join('') + '</div>' +
-    '<div style="height:18px"></div><button class="btn" data-a="startHunt">出猟！</button><button class="btn sub" data-a="closeSheet">やめる</button></div></div>';
+    '<div class="label">出猟のかたち</div><div class="row"><button class="chip' + (!pickExpedition ? ' on' : '') + '" data-x="hunt">狩り</button><button class="chip' + (pickExpedition ? ' on' : '') + '" data-x="expedition">遠征</button></div>' +
+    (pickExpedition
+      ? '<div class="label">遠征の目的（門番に告げる）</div><input id="pp" type="text" placeholder="例：Xで勉強する" value="' + esc(pickPurpose) + '"><div style="font-size:13px;margin-top:8px">遠征は1日1回まで。時間の制限はない。収穫ゼロで帰ると坊主と同じ扱いになる。</div>'
+      : '<div class="label">スタミナ</div><div class="row">' + [5,10,15,30].map(m => '<button class="chip' + (pickStamina === m ? ' on' : '') + '" data-m="' + m + '">' + m + '分</button>').join('') + '</div>') +
+    '<div style="height:18px"></div><button class="btn" data-a="startHunt">' + (pickExpedition ? '遠征に出る！' : '出猟！') + '</button><button class="btn sub" data-a="closeSheet">やめる</button></div></div>';
 }
 function vDism(){
   const c = catches.find(x => x.id === dismId);
@@ -791,6 +800,8 @@ function vResult(){
   const r = result;
   if (r.lab) return '';
   if (r.void) return '<div class="result good" data-a="closeResult"><div class="big">帰還</div><div style="font-size:22px">短すぎて、狩りにならなかった。</div><div style="font-size:18px;color:#ffd23f">ノーカウント</div><div style="font-size:14px">（タップで関所へ）</div></div>';
+  if (r.expedition && r.bozu) return '<div class="result bozu" data-a="closeResult"><div style="position:absolute;inset:0;overflow:hidden;z-index:-1">' + document.getElementById('bozu-bg').innerHTML + '</div><div class="big" style="filter:url(#rough);padding:10px">遠征不発</div><div style="font-size:22px">' + r.mins + '分、収穫なしだった。</div>' + (r.purpose ? '<div style="font-size:16px;background:#f2ecdf;padding:2px 8px">目的：' + esc(r.purpose) + '</div>' : '') + '<div class="pen" style="border:6px solid #d6301f;background:#f2ecdf;padding:4px 16px;transform:rotate(-8deg)">−' + r.penalty + '</div>' + (r.rotten ? '<div style="font-size:18px;color:#d6301f;background:#f2ecdf;padding:2px 8px">腐った獲物が' + r.rotten + '匹。番人の機嫌が悪化した</div>' : '') + '<div style="font-size:14px;background:#f2ecdf;padding:2px 8px">（タップで関所へ）</div></div>';
+  if (r.expedition) return '<div class="result good" data-a="closeResult"><div class="big">遠征から帰還</div><div style="font-size:22px">獲物 ' + r.catches + ' 匹を持ち帰った（' + r.mins + '分）</div>' + (r.purpose ? '<div style="font-size:16px;color:#ffd23f">目的：' + esc(r.purpose) + '</div>' : '') + '<div style="font-size:18px;color:#ffd23f">番人の機嫌が少し直った</div>' + (r.rotten ? '<div style="font-size:18px;color:#d6301f">腐った獲物が' + r.rotten + '匹。番人の機嫌が悪化した</div>' : '') + '<div style="font-size:14px">（タップで関所へ）</div></div>';
   if (r.bozu) return '<div class="result bozu" data-a="closeResult"><div style="position:absolute;inset:0;overflow:hidden;z-index:-1">' + document.getElementById('bozu-bg').innerHTML + '</div><div class="big" style="filter:url(#rough);padding:10px">坊主</div><div style="font-size:22px">' + r.mins + '分を、森に捨てた。</div><div class="pen" style="border:6px solid #d6301f;background:#f2ecdf;padding:4px 16px;transform:rotate(-8deg)">−' + r.penalty + '</div>' + (r.rotten ? '<div style="font-size:18px;color:#d6301f;background:#f2ecdf;padding:2px 8px">腐った獲物が' + r.rotten + '匹。番人の機嫌が悪化した</div>' : '') + '<div style="font-size:14px;background:#f2ecdf;padding:2px 8px">（タップで関所へ）</div></div>';
   return '<div class="result good" data-a="closeResult"><div class="big">帰還</div><div style="font-size:22px">獲物 ' + r.catches + ' 匹を持ち帰った（' + r.mins + '分）</div>' + (r.penalty ? '<div class="pen">時間オーバー −' + r.penalty + '</div>' : '') + (r.mercy ? '<div style="font-size:18px;color:#ffd23f">番人が見逃してくれた。機嫌が少し直った</div>' : r.overtime ? '<div style="font-size:18px;color:#d6301f">時間オーバーで番人の機嫌が悪化した</div>' : '<div style="font-size:18px;color:#ffd23f">番人の機嫌が少し直った</div>') + (r.rotten ? '<div style="font-size:18px;color:#d6301f">腐った獲物が' + r.rotten + '匹。番人の機嫌が悪化した</div>' : '') + '<div style="font-size:14px">（タップで関所へ）</div></div>';
 }
@@ -818,6 +829,7 @@ function tick(){ if (view === 'lab' && isLab()){ const el = document.querySelect
   if (!S || !S.hunt || !$('#tm')) return;
   const sec = Math.floor((Date.now() - new Date(S.hunt.started_at)) / 1000), lim = S.hunt.stamina_min * 60;
   $('#tm').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+  if (S.hunt.expedition){ $('#bi').style.width = '0'; $('#br').className = 'bar'; $('#tl').textContent = '遠征中。時間の制限はない'; return; }
   $('#bi').style.width = Math.min(100, sec / lim * 100) + '%'; $('#br').className = 'bar' + (sec > lim ? ' over' : '');
   $('#tl').textContent = sec > lim ? 'スタミナ切れ。獲物を持って帰れ' : '残り ' + Math.ceil((lim - sec) / 60) + '分'; }
 setInterval(tick, 1000);
@@ -855,7 +867,12 @@ const ACT = {
     const c = catches.find(x => x.id === id);
     if (c && c.used && (c.dismantle_note || '') === note){ toast('解体した +3pt'); }
     else { dismId = id; dismNote = note; sheet = 'dism'; render(); toast('保存できてなかった。もう一度「解体する」を押して'); } },
-  startHunt: () => act('start_hunt', { p_ground:pickGround, p_stamina:pickStamina }, () => { sheet = null; if (SCHEME[pickGround]) setTimeout(() => { location.href = SCHEME[pickGround]; }, 300); }),
+  startHunt: () => { if (pickExpedition && !pickPurpose.trim()){ toast('遠征の目的を書いてくれ'); return; }
+    act('start_hunt', { p_ground:pickGround, p_stamina:pickStamina, p_expedition:pickExpedition, p_purpose:pickExpedition ? pickPurpose.trim() : null }, r => {
+      sheet = null;
+      if (r && r.expedition_used){ notice = { t:'遠征は1日1回まで', s:'今日の遠征はもう出ている。また明日。' }; return; }
+      if (r && r.expedition_need_purpose){ toast('遠征の目的を書いてくれ'); return; }
+      if (SCHEME[pickGround]) setTimeout(() => { location.href = SCHEME[pickGround]; }, 300); }); },
   endHunt: () => act('end_hunt', {}, r => { if (r.result) result = r.result; view = 'gate'; }),
   closeResult: () => { result = null; render(); },
   toCatch: () => { view = 'catch'; render(); },
@@ -878,15 +895,16 @@ const ACT = {
   pushOn: () => { enablePush().then(ok => { toast(ok ? '通知を登録した' : '登録失敗 ' + pushErr); render(); }); },
 };
 async function loadBag(){ try { catches = await rpc('list_catches', {}) || []; } catch(e){ toast('獲物袋を開けなかった'); } render(); }
-document.addEventListener('input', e => { if (e.target.id === 'tx') draft.text = e.target.value; if (e.target.id === 'ti') draft.title = e.target.value; if (e.target.id === 'dl') draft.deadline = e.target.value; if (e.target.id === 'dn') dismNote = e.target.value; });
+document.addEventListener('input', e => { if (e.target.id === 'tx') draft.text = e.target.value; if (e.target.id === 'ti') draft.title = e.target.value; if (e.target.id === 'dl') draft.deadline = e.target.value; if (e.target.id === 'dn') dismNote = e.target.value; if (e.target.id === 'pp') pickPurpose = e.target.value; });
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-a],[data-act],[data-nav],[data-g],[data-m],[data-k],[data-t],[data-cook],[data-cls],[data-dism]'); if (!el) return;
+  const el = e.target.closest('[data-a],[data-act],[data-nav],[data-g],[data-m],[data-x],[data-k],[data-t],[data-cook],[data-cls],[data-dism]'); if (!el) return;
   const d = el.dataset;
   if (d.nav){ e.preventDefault(); view = d.nav; if (view === 'bag') loadBag(); else render(); window.scrollTo(0, 0); return; }
   if (d.act && ACT[d.act]) return ACT[d.act]();
   if (d.a && ACT[d.a]){ if (d.a === 'closeSheet' && e.target !== el) return; return ACT[d.a](); }
   if (d.g){ pickGround = d.g; return render(); }
   if (d.m){ pickStamina = +d.m; return render(); }
+  if (d.x){ pickExpedition = d.x === 'expedition'; return render(); }
   if (d.k){ draft.kind = d.k; return render(); }
   if (d.t){ bagTab = d.t; return render(); }
   if (d.cook) return act('cook', { p_id:d.cook }, () => { toast('料理完成 +3pt'); loadBag(); });
