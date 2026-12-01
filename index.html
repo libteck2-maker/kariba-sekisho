@@ -603,6 +603,8 @@ const KIND = { 'お宝':{pt:2,life:14,verb:'応募した'}, '肉':{pt:2,life:7,v
 const GROUNDS = ['Instagram','X','TikTok','TikTok Lite','YouTube','その他'];
 const SCHEME = { Instagram:'instagram://', X:'twitter://', TikTok:'snssdk1233://', 'TikTok Lite':'snssdk1180://', YouTube:'youtube://' };
 const TICKET = 20;
+const GATE_URL = 'https://x.com/nojob_zz/status/2127555977440620963';
+const GATE_GOAL = 100;
 
 /* ---------- データ層：Supabase RPC か、端末内モック ---------- */
 const remote = !!(CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_KEY);
@@ -623,7 +625,7 @@ async function rpc(fn, args){
 /* 端末内モック：SQL側の関数と同じ動き */
 const Local = (function(){
   const load = () => { try{ return JSON.parse(LS.get('kariba-local')) || null }catch(e){ return null } };
-  let D = load() || { pt:0, stage:0, tickets:0, turnbacks:[], hunts:[], catches:[] };
+  let D = load() || { pt:0, stage:0, tickets:0, turnbacks:[], hunts:[], catches:[], gateCount:0 };
   const save = () => LS.set('kariba-local', JSON.stringify(D));
   const active = () => D.hunts.find(h => !h.ended_at) || null;
   const cleanLab = () => { const h = active(); if (h && h.ground === '解体場' && Date.now() - new Date(h.started_at) > 120000){ D.catches.forEach(c => { if (c.hunt_id === h.id) c.hunt_id = null; }); D.hunts = D.hunts.filter(x => x.id !== h.id); save(); } };
@@ -637,6 +639,8 @@ const Local = (function(){
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   return {
     hunt_status: () => { cleanLab(); return status(); },
+    gate_status: () => ({ gate_count: D.gateCount || 0 }),
+    gate_read: () => { D.gateCount = (D.gateCount || 0) + 1; save(); return { gate_count: D.gateCount }; },
     turn_back: a => { const g = (a && a.p_ground) || null; const now = Date.now();
       const recent = D.turnbacks.some(x => { const o = typeof x === 'string' ? { t:x, g:null } : x; return (o.g || null) === g && now - new Date(o.t).getTime() < 600000; });
       if (recent) return status({ added_pt:0, too_soon:true });
@@ -677,6 +681,7 @@ const Local = (function(){
 /* ---------- 画面 ---------- */
 let S = null, view = 'gate', catches = [], bagTab = 'all', draft = { text:'', kind:'未仕分け', title:'', deadline:'' };
 let pickGround = 'Instagram', pickStamina = 10, pickExpedition = false, pickPurpose = '', sheet = null, result = null, timerId = null, notice = null, dismId = null, dismNote = '';
+let gateCount = null, gateOpened = false;
 const q = new URLSearchParams(location.search);
 if (q.get('gate') && GROUNDS.includes(q.get('gate'))) pickGround = q.get('gate');
 if (q.get('catch')){ draft.text = q.get('catch'); view = 'catch'; }
@@ -767,12 +772,22 @@ function vRules(){
   return '<div class="screen"><div class="h1">掟</div><div class="panel"><span class="tag">掟</span>' +
     [['引き返す','その日の1・3・6・10…回目で+1pt'],['同じ狩場の引き返し','10分あけないと数えない'],['獲物（お宝・肉）','+2pt'],['獲物（素材・未仕分け）','+1pt'],['解体した（何になったか一言添える）','+3pt'],['獲物を腐らせた（帰還でまとめて判定）','機嫌+1'],['坊主（獲物0で帰還）','5分ごとに −1pt'],['スタミナ超過','超えた5分ごとに −1pt'],['出猟から1分以内の帰還','獲物なしの時だけノーカウント'],['遠征','目的を告げて出る。1日1回・時間の制限なし。収穫ゼロは坊主と同じ扱い'],['解体場','元の情報を見に行く間だけ、2分門番が通す'],[TICKET + 'pt','ガチャ券1枚']].map(r => '<div class="stat"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') +
     '<p style="font-size:13px;margin-top:10px">坊主のたびに番人の機嫌が1段階悪くなり、画面が斬られる。獲物を制限時間内に持ち帰れば1段階戻る。制限時間を超えると機嫌が悪くなるが、たまに番人が見逃してくれる（機嫌が最悪のときは見逃してくれない）。</p></div>' +
-    '<div class="panel"><span class="tag">いま</span>' + [['狩猟pt', S.pt],['番人の機嫌', S.stage + ' / 4'],['ガチャ券', S.tickets + '枚'],['坊主率（直近30回）', S.bozu_rate + '%']].map(r => '<div class="stat"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') + '</div>' +
+    '<div class="panel"><span class="tag">いま</span>' + [['狩猟pt', S.pt],['番人の機嫌', S.stage + ' / 4'],['ガチャ券', S.tickets + '枚'],['坊主率（直近30回）', S.bozu_rate + '%'],['読み物', (gateCount === null ? '—' : gateCount + ' / ' + GATE_GOAL + '回')]].map(r => '<div class="stat"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') + '</div>' +
     (S.pt >= TICKET ? '<button class="btn" data-a="getTicket">' + TICKET + 'ptでガチャ券と交換</button>' : '') +
     (S.tickets ? '<button class="btn sub" data-a="useTicket">ガチャ券を使った（本物を1回）</button>' : '') +
     '<div class="panel"><span class="tag">接続</span><div style="font-size:14px">' + (remote ? 'Supabaseにつながる設定' : '端末内モード（Supabase未設定）') + '</div>' +
     (remote ? '<div class="label">合言葉（ショートカットと同じもの）</div><input type="password" id="sec" value="' + esc(LS.get('kariba-secret') || '') + '"><button class="btn sub" style="margin-top:12px;margin-bottom:0" data-a="saveSecret">保存</button>' : '') + '</div>' +
     (remote ? '<div class="panel"><span class="tag">通知</span><div style="font-size:14px">スタミナ切れから5分ごとに通知する</div><button class="btn sub" style="margin-top:12px;margin-bottom:0" data-a="pushOn">' + pushLabel + '</button></div>' : '') + '</div>';
+}
+function vGateSheet(){
+  const left = Math.max(0, GATE_GOAL - (gateCount || 0));
+  return '<div class="sheet" data-a="closeSheet"><div><div class="h1" style="font-size:24px">門番の読み物</div>' +
+    '<p style="font-size:14px;line-height:1.7">SNSへ出る前に、これを1回読む。<br>いま <b>' + (gateCount || 0) + ' / ' + GATE_GOAL + '</b> 回（あと' + left + '回）</p>' +
+    '<div style="height:14px"></div><button class="btn" data-a="gateOpen">記事を開く</button>' +
+    (gateOpened
+      ? '<button class="btn" data-a="gateRead">読んだ、出猟する</button>'
+      : '<button class="btn sub" style="opacity:.45">読んだ（記事を開くと押せる）</button>') +
+    '<button class="btn sub" data-a="closeSheet">やめる</button></div></div>';
 }
 function vSheet(){
   return '<div class="sheet" data-a="closeSheet"><div><div class="h1" style="font-size:24px">出猟の支度</div>' +
@@ -820,6 +835,7 @@ function render(){
   else if (view === 'lab'){ app.appendChild(vLabView()); fitLab(); }
   else { app.innerHTML = ({ hunt:vHunt, catch:vCatch, bag:vBag, rules:vRules }[view] || vCatch)() + nav(); }
   if (sheet === 'hunt') app.insertAdjacentHTML('beforeend', vSheet());
+  if (sheet === 'gate') app.insertAdjacentHTML('beforeend', vGateSheet());
   if (sheet === 'dism') app.insertAdjacentHTML('beforeend', vDism());
   if (result) app.insertAdjacentHTML('beforeend', vResult());
   if (notice) app.insertAdjacentHTML('beforeend', vNotice());
@@ -834,6 +850,9 @@ function tick(){ if (view === 'lab' && isLab()){ const el = document.querySelect
   $('#tl').textContent = sec > lim ? 'スタミナ切れ。獲物を持って帰れ' : '残り ' + Math.ceil((lim - sec) / 60) + '分'; }
 setInterval(tick, 1000);
 window.addEventListener('resize', () => { fitFrame(); fitLab(); });
+async function refreshGate(){
+  try { const r = await rpc('gate_status', {}); if (r && typeof r.gate_count === 'number') gateCount = r.gate_count; } catch(e){}
+}
 async function refreshStatus(){
   if (!S || !S.hunting || sheet || result || notice) return;
   try {
@@ -851,6 +870,13 @@ async function act(fn, args, after){
   try { const r = await rpc(fn, args); if (r && typeof r.pt === 'number') S = r; if (after) after(r); render(); }
   catch(e){ toast('つながらなかった：' + e.message); }
 }
+function doStartHunt(){
+  act('start_hunt', { p_ground:pickGround, p_stamina:pickStamina, p_expedition:pickExpedition, p_purpose:pickExpedition ? pickPurpose.trim() : null }, r => {
+    sheet = null;
+    if (r && r.expedition_used){ notice = { t:'遠征は1日1回まで', s:'今日の遠征はもう出ている。また明日。' }; return; }
+    if (r && r.expedition_need_purpose){ toast('遠征の目的を書いてくれ'); return; }
+    if (SCHEME[pickGround]) setTimeout(() => { location.href = SCHEME[pickGround]; }, 300); });
+}
 const ACT = {
   back: () => act('turn_back', { p_ground:pickGround }, r => { notice = r && r.too_soon
     ? { t:'番人が見ている', s:'さっき引き返したばかりだ。同じ狩場の引き返しは、10分あけないと数えない。' }
@@ -867,12 +893,19 @@ const ACT = {
     const c = catches.find(x => x.id === id);
     if (c && c.used && (c.dismantle_note || '') === note){ toast('解体した +3pt'); }
     else { dismId = id; dismNote = note; sheet = 'dism'; render(); toast('保存できてなかった。もう一度「解体する」を押して'); } },
-  startHunt: () => { if (pickExpedition && !pickPurpose.trim()){ toast('遠征の目的を書いてくれ'); return; }
-    act('start_hunt', { p_ground:pickGround, p_stamina:pickStamina, p_expedition:pickExpedition, p_purpose:pickExpedition ? pickPurpose.trim() : null }, r => {
-      sheet = null;
-      if (r && r.expedition_used){ notice = { t:'遠征は1日1回まで', s:'今日の遠征はもう出ている。また明日。' }; return; }
-      if (r && r.expedition_need_purpose){ toast('遠征の目的を書いてくれ'); return; }
-      if (SCHEME[pickGround]) setTimeout(() => { location.href = SCHEME[pickGround]; }, 300); }); },
+  startHunt: async () => { if (pickExpedition && !pickPurpose.trim()){ toast('遠征の目的を書いてくれ'); return; }
+    if (SCHEME[pickGround]){
+      if (gateCount === null) await refreshGate();
+      if (gateCount !== null && gateCount < GATE_GOAL){ gateOpened = false; sheet = 'gate'; render(); return; }
+    }
+    doStartHunt(); },
+  gateOpen: () => { gateOpened = true; window.open(GATE_URL, '_blank'); render(); },
+  gateRead: async () => { if (!gateOpened) return;
+    try { const r = await rpc('gate_read', {}); if (r && typeof r.gate_count === 'number') gateCount = r.gate_count; }
+    catch(e){ toast('数えられなかった：' + e.message); return; }
+    gateOpened = false; sheet = null;
+    toast('読んだ ' + gateCount + ' / ' + GATE_GOAL);
+    doStartHunt(); },
   endHunt: () => act('end_hunt', {}, r => { if (r.result) result = r.result; view = 'gate'; }),
   closeResult: () => { result = null; render(); },
   toCatch: () => { view = 'catch'; render(); },
@@ -942,6 +975,7 @@ function initPush(){
 async function boot(){
   try { S = await rpc('hunt_status', {}); }
   catch(e){ S = { hunting:false, hunt:null, pt:0, stage:0, tickets:0, today_turnbacks:0, bozu_rate:0 }; toast('つながらなかった：' + e.message); }
+  refreshGate();
   if (q.get('return') && S.hunting){ return act('end_hunt', {}, r => { if (r.result && !r.result.lab) result = r.result; else if (r.result) toast('解体場を出た'); view = 'gate'; }); }
   if (view === 'bag') return loadBag();
   render();
